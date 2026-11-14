@@ -7,16 +7,6 @@
 ```
 XuanJi-OS v1.42.0
 =======================
-
-GDT: 3 entries loaded
-Kernel: 0x100000 - 0x12xxxx (140 KB)
-PMM: 255 MB total, 136 KB used, 254868 KB free
-Paging: identity mapped 255 MB
-IDT: 48 gates installed, timer at 1000 Hz
-ATA: primary master, 131072 sectors (64 MB)
-FAT12: ...
-Interrupts: enabled
-
 Type 'help' for a list of commands.
 >
 ```
