@@ -1,58 +1,105 @@
-# 版本号自动生成
-VERSION := $(shell ./version.sh 2>/dev/null || echo "v1.0.0")
+# XuanJi-OS 构建脚本
+#
+#   make            构建内核
+#   make iso        生成可引导 ISO
+#   make run        在 QEMU 中运行（需要 disk.img）
+#   make debug      以 gdb stub 模式运行（-s -S，端口 1234）
+#   make test       无人值守的自动化冒烟测试
+#   make disk       创建 64 MB FAT12 磁盘镜像（已存在则跳过）
+#   make clean      清理构建产物
 
-# 编译器与链接器
-CC = g++
-ASM = nasm
-LD = ld
-QEMU = qemu-system-x86_64
-GRUB_MKRESCUE = grub-mkrescue
+VERSION ?= $(shell ./version.sh 2>/dev/null || echo "v0.0.0-dev")
 
-# 编译选项
-CXXFLAGS = -m32 -ffreestanding -nostdlib -fno-exceptions -fno-rtti -I kernel/include -DVERSION=\"$(VERSION)\"
-ASMFLAGS = -f elf32
-LDFLAGS = -m elf_i386 -T linker.ld
+CXX      := g++
+AS       := nasm
+LD       := ld
+GRUB     := grub-mkrescue
+QEMU     := qemu-system-i386
 
-# 源文件列表
-CXX_SOURCES = kernel/src/main.cpp kernel/src/printf.cpp kernel/src/gdt.cpp kernel/src/memory.cpp kernel/src/idt.cpp kernel/src/isr.cpp kernel/src/paging.cpp kernel/src/shell.cpp kernel/src/fat12.cpp kernel/src/disk.cpp
-CXX_OBJECTS = $(CXX_SOURCES:.cpp=.o)
-ASM_SOURCES = boot/multiboot/boot.asm kernel/src/interrupt.asm
-ASM_OBJECTS = $(ASM_SOURCES:.asm=.o)
-OBJECTS = $(CXX_OBJECTS) $(ASM_OBJECTS)
+BUILD_DIR := build
+OBJ_DIR   := $(BUILD_DIR)/obj
+ISO_DIR   := $(BUILD_DIR)/iso
+KERNEL    := $(BUILD_DIR)/kernel.bin
+ISO       := $(BUILD_DIR)/xuanji.iso
+DISK      := disk.img
 
-# 目标文件
-KERNEL_BIN = kernel.bin
-ISO_FILE = xuanji.iso
-ISO_DIR = iso
+# -fno-pie/-fno-pic：Ubuntu 的 g++ 默认生成 PIE，静态内核链接会失败
+# -fno-stack-protector/-fno-asynchronous-unwind-tables：内核里没有 libc 支持
+# -fno-builtin：不要自作聪明地把循环换成 memcpy
+CXXFLAGS := -m32 -std=c++17 -ffreestanding -nostdlib -fno-exceptions -fno-rtti \
+            -fno-pie -fno-pic -fno-stack-protector -fno-asynchronous-unwind-tables \
+            -fno-builtin -fno-omit-frame-pointer \
+            -Wall -Wextra -Wshadow -Wundef -Wpointer-arith \
+            -O2 -g -I kernel/include -MMD -MP -DVERSION=\"$(VERSION)\"
 
-# 默认目标
-all: $(ISO_FILE)
+ASFLAGS := -f elf32 -g -F dwarf
+LDFLAGS := -m elf_i386 -T linker.ld -z noexecstack --build-id=none
 
-# 编译 C++ 源文件
-%.o: %.cpp
-	$(CC) $(CXXFLAGS) -c $< -o $@
+CXX_SOURCES := $(sort $(wildcard kernel/src/*.cpp))
+ASM_SOURCES := $(sort $(wildcard kernel/src/*.asm))
+OBJECTS     := $(OBJ_DIR)/boot.o \
+               $(patsubst kernel/src/%.cpp,$(OBJ_DIR)/%.o,$(CXX_SOURCES)) \
+               $(patsubst kernel/src/%.asm,$(OBJ_DIR)/%.o,$(ASM_SOURCES))
+DEPS        := $(OBJECTS:.o=.d)
 
-# 编译汇编源文件
-%.o: %.asm
-	$(ASM) $(ASMFLAGS) $< -o $@
+.PHONY: all iso run debug test disk clean distclean help
 
-# 链接内核
-$(KERNEL_BIN): $(OBJECTS)
-	$(LD) $(LDFLAGS) -o $@ $^
+all: $(KERNEL)
 
-# 构建 ISO
-$(ISO_FILE): $(KERNEL_BIN)
-	mkdir -p $(ISO_DIR)/boot/grub
-	cp $(KERNEL_BIN) $(ISO_DIR)/boot/
-	cp boot/grub/grub.cfg $(ISO_DIR)/boot/grub/
-	$(GRUB_MKRESCUE) -o $@ $(ISO_DIR)
+help:
+	@sed -n '3,11p' Makefile
 
-# 运行 QEMU
-run: $(ISO_FILE)
-	qemu-system-i386 -cdrom $(ISO_FILE) -hda disk.img -m 256M -serial stdio -boot d
-# 清理构建产物
+$(OBJ_DIR)/boot.o: boot/multiboot/boot.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+$(OBJ_DIR)/%.o: kernel/src/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.o: kernel/src/%.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+$(KERNEL): $(OBJECTS) linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
+	@grub-file --is-x86-multiboot $@ && echo "  multiboot header OK"
+	@echo "  kernel: $@ ($$(stat -c%s $@) bytes, VERSION=$(VERSION))"
+
+iso: $(ISO)
+
+$(ISO): $(KERNEL) boot/grub/grub.cfg
+	@rm -rf $(ISO_DIR)
+	@mkdir -p $(ISO_DIR)/boot/grub
+	@cp $(KERNEL) $(ISO_DIR)/boot/kernel.bin
+	@cp boot/grub/grub.cfg $(ISO_DIR)/boot/grub/grub.cfg
+	@$(GRUB) -o $@ $(ISO_DIR) >/dev/null 2>&1 || \
+	  { echo "grub-mkrescue failed (install grub-pc-bin grub-common xorriso)"; exit 1; }
+	@echo "  iso:    $@"
+
+disk:
+	@if [ ! -f $(DISK) ]; then \
+	  dd if=/dev/zero of=$(DISK) bs=1M count=64 status=none; \
+	  mkfs.fat -F 12 $(DISK) >/dev/null; \
+	  echo "  disk:   $(DISK) created (64 MB, FAT12)"; \
+	fi
+
+run: $(ISO) disk
+	$(QEMU) -cdrom $(ISO) -hda $(DISK) -m 256M -boot d -serial stdio
+
+debug: $(ISO) disk
+	$(QEMU) -cdrom $(ISO) -hda $(DISK) -m 256M -boot d -no-reboot -serial stdio -s -S
+
+test: $(ISO) disk
+	python3 tests/run_tests.py
+
 clean:
-	rm -f $(OBJECTS) $(KERNEL_BIN) $(ISO_FILE)
-	rm -rf $(ISO_DIR)
+	rm -rf $(BUILD_DIR)
+	@echo "  cleaned $(BUILD_DIR)"
 
-.PHONY: all run clean
+distclean: clean
+	rm -f $(DISK)
+	@echo "  removed $(DISK)"
+
+-include $(DEPS)

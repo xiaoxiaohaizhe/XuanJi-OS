@@ -1,14 +1,72 @@
 #!/usr/bin/env python3
+"""提交并推送 XuanJi-OS 的改动。
+
+用法:
+    ./push                 # 用默认提交信息
+    ./push "修复 FAT12"    # 指定提交信息
+    ./push --no-push "..." # 只提交，不推送
+"""
+
 import os
+import subprocess
 import sys
 
-msg = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else "Update XuanJi-OS"
+REPO = os.path.dirname(os.path.abspath(__file__))
 
-if not os.environ.get("SSH_AUTH_SOCK"):
-    os.system("eval $(ssh-agent) > /dev/null 2>&1")
-    os.system("ssh-add ~/.ssh/id_ed25519 2>/dev/null || ssh-add ~/.ssh/id_rsa 2>/dev/null")
 
-os.system("./version.sh")
-os.system("git add .")
-os.system(f'git commit -m "{msg}"')
-os.system("git push")
+def run(args, check=True, capture=False):
+    """执行命令并检查返回码，失败时给出清晰提示。"""
+    result = subprocess.run(
+        args,
+        cwd=REPO,
+        text=True,
+        capture_output=capture,
+    )
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        sys.exit(f"命令失败 (exit {result.returncode}): {' '.join(args)}\n{detail}")
+    return result
+
+
+def main():
+    argv = sys.argv[1:]
+    push = True
+    if "--no-push" in argv:
+        argv.remove("--no-push")
+        push = False
+    message = argv[0] if argv else "Update XuanJi-OS"
+
+    status = run(["git", "status", "--porcelain"], capture=True).stdout.strip()
+    if not status:
+        print("工作区干净，没有需要提交的改动。")
+        return 0
+
+    print(status)
+    print()
+
+    if push:
+        agent = run(["ssh-add", "-l"], check=False, capture=True)
+        if agent.returncode != 0:
+            print("没有可用的 ssh-agent 密钥，跳过推送。")
+            print("先执行： eval $(ssh-agent) && ssh-add")
+            push = False
+
+    run(["git", "add", "-A"])
+
+    if run(["git", "diff", "--cached", "--quiet"], check=False).returncode == 0:
+        print("暂存区为空，取消提交。")
+        return 0
+
+    run(["git", "commit", "-m", message])
+    print(f"已提交：{message}")
+
+    if push:
+        run(["git", "push", "origin", "HEAD"])
+        print("已推送到 origin。")
+    else:
+        print("未推送（稍后可手动 git push）。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

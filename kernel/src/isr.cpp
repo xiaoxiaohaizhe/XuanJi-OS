@@ -1,145 +1,116 @@
 #include "isr.h"
-#include "print.h"
-#include  "shell.h"
-extern int cursor;
-char key_buffer[128];
-int key_buffer_pos = 0;
-uint64_t system_ticks = 0;
-static bool shift_pressed = false;
-static bool caps_lock_on = false;
 
-static inline void send_eoi_master() {
-    __asm__ volatile ("mov $0x20, %%al; out %%al, $0x20" ::: "al");
-}
+#include "console.h"
+#include "idt.h"
+#include "io.h"
+#include "keyboard.h"
+#include "kernel.h"
 
-static inline void send_eoi_slave() {
-    __asm__ volatile ("mov $0x20, %%al; out %%al, $0xA0" ::: "al");
-}
+volatile uint64_t system_ticks = 0;
 
-static const char scancode_ascii[128] = {
-    0,   0,   '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0,   0,
-    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0,   0,   'a', 's',
-    'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0,   '\\', 'z', 'x', 'c', 'v',
-    'b', 'n', 'm', ',', '.', '/', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   '-', 0,   0,   0,   '+', 0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0
+static const char* const exception_names[32] = {
+    "Divide Error (#DE)",
+    "Debug (#DB)",
+    "Non-Maskable Interrupt",
+    "Breakpoint (#BP)",
+    "Overflow (#OF)",
+    "Bound Range Exceeded (#BR)",
+    "Invalid Opcode (#UD)",
+    "Device Not Available (#NM)",
+    "Double Fault (#DF)",
+    "Coprocessor Segment Overrun",
+    "Invalid TSS (#TS)",
+    "Segment Not Present (#NP)",
+    "Stack-Segment Fault (#SS)",
+    "General Protection Fault (#GP)",
+    "Page Fault (#PF)",
+    "Reserved (15)",
+    "x87 Floating-Point (#MF)",
+    "Alignment Check (#AC)",
+    "Machine Check (#MC)",
+    "SIMD Floating-Point (#XM)",
+    "Virtualization (#VE)",
+    "Control Protection (#CP)",
+    "Reserved (22)",
+    "Reserved (23)",
+    "Reserved (24)",
+    "Reserved (25)",
+    "Reserved (26)",
+    "Reserved (27)",
+    "Hypervisor Injection (#HV)",
+    "VMM Communication (#VC)",
+    "Security Exception (#SX)",
+    "Reserved (31)",
 };
 
-static const char scancode_ascii_shift[128] = {
-    0,   0,   '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0,   0,
-    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0,   0,   'A', 'S',
-    'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0,   '|', 'Z', 'X', 'C', 'V',
-    'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   '_', 0,   0,   0,   '+', 0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
-    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0
-};
-
-static char scancode_to_ascii(uint8_t scancode) {
-    if (scancode >= 0x80) return 0;
-    //小键盘数字键
-    if (scancode == 0x4F) return '1';
-    if (scancode == 0x50) return '2';
-    if (scancode == 0x51) return '3';
-    if (scancode == 0x4B) return '4';
-    if (scancode == 0x4C) return '5';
-    if (scancode == 0x4D) return '6';
-    if (scancode == 0x47) return '7';
-    if (scancode == 0x48) return '8';
-    if (scancode == 0x49) return '9';
-    if (scancode == 0x52) return '0';
-
-    //  小键盘特殊键
-    if (scancode == 0x4A) return '-';   // 小键盘 -
-    if (scancode == 0x4E) return '+';   // 小键盘 +
-    if (scancode == 0x53) return '.';   // 小键盘 .
-    if (scancode == 0x1C) return '\n';  // 小键盘 Enter
-    if (scancode == 0x2A || scancode == 0x36) { shift_pressed = true; return 0; }
-    if (scancode == 0xAA || scancode == 0xB6) { shift_pressed = false; return 0; }
-
-    if (scancode == 0x3A) { caps_lock_on = !caps_lock_on; return 0; }
-    if (scancode == 0x0E) {
-        return '\b';  // 退格字符
+const char* exception_name(uint32_t vector) {
+    if (vector < 32) {
+        return exception_names[vector];
     }
-    // 新增：回车键（扫描码 0x1C）
-    if (scancode == 0x1C) {
-        return '\n';
-    }
-
-    char c = 0;
-
-    bool is_letter = (scancode >= 0x1E && scancode <= 0x29);
-
-    if (caps_lock_on && is_letter) {
-        c = scancode_ascii_shift[scancode];
-    } else if (shift_pressed) {
-        c = scancode_ascii_shift[scancode];
-        if (c == 0) c = scancode_ascii[scancode];
-    } else {
-        c = scancode_ascii[scancode];
-    }
-
-    return c;
+    return "Unknown";
 }
 
-extern "C" void isr_handler(Registers regs) {
-    if (regs.int_no >= 40) {
-        send_eoi_slave();
-        send_eoi_master();
-    } 
-    else if (regs.int_no >= 32) 
-    {
-        send_eoi_master();
+uint64_t get_uptime_ms(void) {
+    return system_ticks;
+}
+
+static void dump_register_frame(Registers* regs) {
+    printf("  eax=%08x ebx=%08x ecx=%08x edx=%08x\n", regs->eax, regs->ebx,
+           regs->ecx, regs->edx);
+    printf("  esi=%08x edi=%08x ebp=%08x esp=%08x\n", regs->esi, regs->edi,
+           regs->ebp, regs->esp);
+    printf("  eip=%08x cs=%04x eflags=%08x err=%08x\n", regs->eip,
+           regs->cs & 0xFFFF, regs->eflags, regs->err_code);
+}
+
+static void handle_exception(Registers* regs) {
+    uint32_t vector = regs->int_no;
+
+    printf("\n*** CPU EXCEPTION %u: %s ***\n", vector,
+           exception_name(vector));
+    dump_register_frame(regs);
+
+    if (vector == 14) {
+        uint32_t cr2;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        printf("  cr2=%08x (%s, %s, %s)\n", cr2,
+               (regs->err_code & 0x1) ? "protection" : "not-present",
+               (regs->err_code & 0x2) ? "write" : "read",
+               (regs->err_code & 0x4) ? "user" : "kernel");
     }
-    if (regs.int_no == 32) 
-    {
-        system_ticks++;
+
+    panic("unrecoverable exception %u (%s)", vector, exception_name(vector));
+}
+
+extern "C" void isr_handler(Registers* regs) {
+    uint32_t vector = regs->int_no;
+
+    if (vector < 32) {
+        handle_exception(regs);
         return;
     }
 
-    if (regs.int_no == 33) {
-        uint8_t scancode;
-        __asm__ volatile ("inb $0x60, %0" : "=a"(scancode));
+    if (vector >= 32 && vector <= 47) {
+        uint32_t irq = vector - 32;
 
-        char c = scancode_to_ascii(scancode);
-        if (scancode == 0x23) {
-            __asm__ volatile ("nop");
-        }
-        if (c == 0) return;  // 忽略无效字符
-
-    if (c == '\b') {
-        extern int cursor;
-        if (key_buffer_pos > 0) {
-            cursor--;
-            print_char(' ');
-            cursor--;
-            key_buffer_pos--;
-            key_buffer[key_buffer_pos] = '\0';
-        }
-        return;
-    }
-
-        if (c == '\n') {
-            // 回车：处理命令
-            print_char(c);
-            key_buffer[key_buffer_pos] = '\0';
-            shell_process_command();
-            return;
-        }
-
-        if (c >= 32 && c <= 126) {
-            print_char(c);
-            if (key_buffer_pos < 127) {
-                key_buffer[key_buffer_pos++] = c;
-                key_buffer[key_buffer_pos] = '\0';
+        /* 伪中断：8259A 的 ISR 对应位未置位时不要发 EOI */
+        if (irq == 7 || irq == 15) {
+            outb(0x20, 0x0B); /* OCW3：读 ISR */
+            uint8_t in_service = inb(0x20);
+            if ((in_service & 0x80) == 0) {
+                return;
             }
         }
+
+        if (irq == 0) {
+            system_ticks++;
+        } else if (irq == 1) {
+            uint8_t scancode = inb(0x60);
+            keyboard_handle_scancode(scancode);
+        }
+
+        pic_send_eoi((uint8_t)irq);
+        return;
     }
-}
-uint64_t get_uptime_ms()
-{
-    return system_ticks;
+
 }

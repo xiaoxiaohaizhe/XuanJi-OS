@@ -1,52 +1,50 @@
 #include "gdt.h"
-#include "print.h"
 
-// GDT 表（3个描述符）
+#include "kernel.h"
+
 static GDTEntry gdt[3];
-static GDTPtr gdtr;
+static GDTPtr gdt_pointer;
 
-// 设置一个 GDT 描述符
-static void gdt_set_entry(int idx, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
-    gdt[idx].base_low    = base & 0xFFFF;
-    gdt[idx].base_middle = (base >> 16) & 0xFF;
-    gdt[idx].base_high   = (base >> 24) & 0xFF;
-    
-    gdt[idx].limit_low   = limit & 0xFFFF;
-    gdt[idx].granularity = (limit >> 16) & 0x0F;
-    gdt[idx].granularity |= (gran & 0xF0);
-    
-    gdt[idx].access = access;
+static void gdt_set_entry(int index, uint32_t base, uint32_t limit,
+                          uint8_t access, uint8_t granularity) {
+    gdt[index].base_low = (uint16_t)(base & 0xFFFF);
+    gdt[index].base_middle = (uint8_t)((base >> 16) & 0xFF);
+    gdt[index].base_high = (uint8_t)((base >> 24) & 0xFF);
+    gdt[index].limit_low = (uint16_t)(limit & 0xFFFF);
+    gdt[index].granularity =
+        (uint8_t)(((limit >> 16) & 0x0F) | (granularity & 0xF0));
+    gdt[index].access = access;
 }
 
-// 初始化 GDT
-void gdt_init() {
-    // 0. 空描述符（必须为0）
+void gdt_init(void) {
+    gdt_pointer.limit = (uint16_t)(sizeof(gdt) - 1);
+    gdt_pointer.base = (uint32_t)&gdt;
+
+    /* 0x00：空描述符 */
     gdt_set_entry(0, 0, 0, 0, 0);
-    
-    // 1. 内核代码段：基址0，4GB，可读/可执行，DPL=0
+    /* 0x08：内核代码段，基址 0，4GB 上限，可读可执行 */
     gdt_set_entry(1, 0, 0xFFFFF, 0x9A, 0xCF);
-    
-    // 2. 内核数据段：基址0，4GB，可读写，DPL=0
+    /* 0x10：内核数据段，基址 0，4GB 上限，可读可写 */
     gdt_set_entry(2, 0, 0xFFFFF, 0x92, 0xCF);
-    
-    // 设置 GDTR
-    gdtr.limit = sizeof(gdt) - 1;
-    gdtr.base = (uint32_t)&gdt;
 }
 
-// 加载 GDT 到 CPU
-extern "C" void gdt_load() {
-    __asm__ volatile (
-        "lgdt %0\n"
-        "ljmp $0x08, $1f\n"
-        "1:\n"
+void gdt_load(void) {
+    __asm__ volatile("lgdt %0" : : "m"(gdt_pointer));
+
+    /* 重新加载数据段寄存器 */
+    __asm__ volatile(
         "mov $0x10, %%ax\n"
         "mov %%ax, %%ds\n"
         "mov %%ax, %%es\n"
         "mov %%ax, %%fs\n"
         "mov %%ax, %%gs\n"
         "mov %%ax, %%ss\n"
-        : : "m"(gdtr)
-        : "eax", "memory"
-    );
+        :
+        :
+        : "eax");
+
+    /* 远跳转刷新 CS */
+    __asm__ volatile(
+        "ljmp $0x08, $1f\n"
+        "1:\n");
 }

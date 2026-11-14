@@ -1,8 +1,14 @@
+# 构建产物
+build/
 *.o
 *.bin
 *.iso
-disk.img
-kernel.bin
-xuanji.iso
 iso/
+
+# 磁盘镜像（make disk 生成）
+disk.img
 .vscode/disk.img
+
+# Python
+__pycache__/
+*.pyc

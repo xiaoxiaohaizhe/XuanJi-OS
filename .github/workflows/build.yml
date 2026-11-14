@@ -1,0 +1,38 @@
+name: build-and-test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ nasm grub-pc-bin grub-common xorriso \
+            qemu-system-x86 dosfstools mtools
+
+      - name: 编译内核
+        run: make
+
+      - name: 生成 ISO
+        run: make iso
+
+      - name: QEMU 冒烟测试
+        run: python3 tests/run_tests.py
+
+      - name: 保存失败时的截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-artifacts
+          path: build/test/
+          if-no-files-found: ignore
