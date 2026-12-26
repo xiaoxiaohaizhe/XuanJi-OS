@@ -5,7 +5,7 @@
 带一个能真正读写 FAT12 磁盘的 Shell。
 
 ```
-XuanJi-OS v1.42.0
+XuanJi-OS v0.43.7
 =======================
 Type 'help' for a list of commands.
 >
@@ -138,7 +138,7 @@ XuanJi-OS/
 4. 用**独立的 Python FAT12 解析器**逐字节核对文件内容、簇链长度与 EOC、
    两份 FAT 表一致性，并跑 `fsck.fat -n` 确认镜像没有结构错误。
 
-当前 53 项检查全部通过（含异常路径与重启持久化）。加 `--keep` 可以保留截图与测试镜像。
+当前 57 项检查全部通过（含异常路径与重启持久化）。加 `--keep` 可以保留截图与测试镜像。
 
 ## 常见问题
 
@@ -151,10 +151,12 @@ XuanJi-OS/
 
 ## 版本号
 
-`version.sh` 由 git 提交数推导：主版本 `(提交数+1)/100+1`，次版本 `(提交数+1)%100`，
-修订号固定为 7，可用 `PATCH` 环境变量覆盖。它只输出、不修改源码，Makefile 通过
-`VERSION ?= $(shell ./version.sh)` 使用，也可以在命令行覆盖：
-`make VERSION=v9.9.9`。
+`version.sh` 由 git 提交数（`git rev-list --count HEAD`）推导：主版本为 `提交数 / 100`，
+次版本为 `提交数 % 100`（补足两位），修订号固定为 7。例如 43 个提交时为 `v0.43.7`，
+100 个提交时为 `v1.00.7`。脚本把版本号打印到标准输出并写入 `kernel/include/version.h`；
+Makefile 通过 `VERSION ?= $(shell ./version.sh)` 取得版本，也可以命令行覆盖：
+`make VERSION=v9.9.9`。内核编译实际生效的是 Makefile 通过 `-DVERSION` 传入的值，
+`kernel/include/version.h` 是同步生成的副本，目前没有源码包含它。
 
 ## 路线图
 

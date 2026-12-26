@@ -514,6 +514,7 @@ void shell_input(char c) {
             return;
         case KEY_CTRL_L:
             console_clear();
+            printf("=== XuanJi-OS " VERSION " ===\n");
             console_write("> ");
             console_write_n(line_buffer, line_length);
             return;

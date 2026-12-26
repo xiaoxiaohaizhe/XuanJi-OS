@@ -1,4 +1,4 @@
 #ifndef VERSION_H
 #define VERSION_H
-#define VERSION "v1.43.7"
+#define VERSION "v0.43.7"
 #endif
